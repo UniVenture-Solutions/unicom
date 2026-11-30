@@ -42,10 +42,96 @@ def _bucket(due,day):
     return 'not_due' if days<=0 else '1_30' if days<=30 else '31_60' if days<=60 else '61_90' if days<=90 else '91_plus'
 
 
+def _linked_account(user, name, companies):
+    if not (_readable('Product Representative', {'name', 'account'}, user)
+            and _readable('Account', {'name', 'company', 'is_group'}, user)):
+        return None
+    try:
+        reps = _list('Product Representative', user, fields=['account'], filters={'name': name})
+        if not reps or not reps[0].account:
+            return None
+        accounts = _list(
+            'Account', user, fields=['name', 'company'],
+            filters={'name': reps[0].account, 'company': ['in', list(companies)], 'is_group': 0},
+        )
+    except frappe.PermissionError:
+        return None
+    return accounts[0] if accounts else None
+
+
+def _recent_ledger(user, account, currency, day, balances):
+    fields = ['name', 'posting_date', 'debit', 'credit']
+    required = set(fields) | {'creation', 'company', 'account', 'is_cancelled', 'finance_book'}
+    if not currency or not (_readable('Company', {'default_finance_book'}, user)
+                            and _readable('GL Entry', required, user)):
+        return None
+
+    try:
+        companies = _list(
+            'Company', user, fields=['default_finance_book'], filters={'name': account.company},
+        )
+        if not companies:
+            return None
+        books = ['']
+        if companies[0].default_finance_book:
+            books.append(companies[0].default_finance_book)
+        show_remarks = _readable('GL Entry', {'remarks'}, user)
+        if show_remarks:
+            fields.append('remarks')
+            if _readable('GL Entry', {'voucher_type', 'voucher_no'}, user):
+                fields.extend(['voucher_type', 'voucher_no'])
+        rows = frappe.get_list(
+            'GL Entry', user=user, ignore_permissions=False, fields=fields,
+            filters={
+                'company': account.company, 'account': account.name,
+                'is_cancelled': 0, 'posting_date': ['<=', day],
+            },
+            or_filters=[['finance_book', 'in', books], ['finance_book', 'is', 'not set']],
+            order_by='posting_date desc, creation desc, name desc', limit_page_length=10,
+        )
+    except frappe.PermissionError:
+        return None
+
+    balance = next(
+        (Decimal(entry['amount']) for entry in balances or []
+         if entry['company'] == account.company and entry['currency'] == currency),
+        None,
+    )
+    journal_names = {
+        row.voucher_no for row in rows
+        if row.get('voucher_type') == 'Journal Entry' and row.get('voucher_no')
+        and not (row.get('remarks') or '').strip()
+    }
+    journal_remarks = {}
+    if journal_names and _readable('Journal Entry', {'name', 'user_remark', 'company'}, user):
+        try:
+            journal_entries = _list(
+                'Journal Entry', user, fields=['name', 'user_remark'],
+                filters={'name': ['in', sorted(journal_names)], 'company': account.company},
+            )
+            journal_remarks = {entry.name: entry.user_remark for entry in journal_entries}
+        except frappe.PermissionError:
+            pass
+
+    items = []
+    for row in rows:
+        amount = Decimal(str(row.credit or 0)) - Decimal(str(row.debit or 0))
+        remarks = (row.get('remarks') or '').strip()
+        if not remarks and row.get('voucher_type') == 'Journal Entry':
+            remarks = (journal_remarks.get(row.get('voucher_no')) or '').strip()
+        items.append({
+            'name': row.name, 'date': str(row.posting_date), 'remarks': remarks,
+            'amount': _amount(amount), 'balance': None if balance is None else _amount(balance),
+        })
+        if balance is not None:
+            balance -= amount
+    return {'currency': currency, 'items': items}
+
+
 def detail_summary(user,name):
     summary,companies=_scope(user,name);day=summary['date'];first=day[:7]+'-01'
     result={'name':name,'label':summary['items'][0]['label'],'date':day,'start_date':first,'metrics':summary['items'][0],
-            'trend':None,'ageing':None,'pipeline':{'delivery':None,'billing':None,'unpaid':None},'account':None}
+            'trend':None,'ageing':None,'account':None,'ledger':None}
     if not companies:return result
     if _invoice_access(user,{'is_opening','base_net_total'}):
         field=frappe.get_meta('Sales Invoice').get_field('base_net_total')
@@ -71,27 +157,12 @@ def detail_summary(user,name):
                 bucket=groups[key][_bucket(row.due_date,day)];bucket['amount']+=Decimal(str(row.amount or 0));bucket['count']+=int(row.count)
             if not invalid:result['ageing']=[{'company':company,'currency':currency,'buckets':{key:{'amount':_amount(value['amount']),'count':value['count']} for key,value in buckets.items()}} for (company,currency),buckets in groups.items()]
         except frappe.PermissionError:pass
-    order_fields={'product_representative','company','docstatus','transaction_date','status','per_delivered','per_billed'}
-    if _readable('Sales Order',order_fields,user):
-        field=frappe.get_meta('Sales Order').get_field('product_representative')
-        if field and field.fieldtype=='Link' and field.options=='Product Representative':
-            for key,fieldname in [('delivery','per_delivered'),('billing','per_billed')]:
-                try:
-                    rows=_list('Sales Order',user,fields=[{'COUNT':'name','as':'count'}],filters={'product_representative':name,'company':['in',list(companies)],'docstatus':1,'transaction_date':['<=',day],'status':['not in',['Closed','Cancelled','Completed','On Hold']],fieldname:['<',100]},order_by='')
-                    result['pipeline'][key]=int(rows[0].count or 0) if rows else 0
-                except frappe.PermissionError:pass
-    if _credit_access(user,{'name'}):
-        try:
-            rows=_list('Sales Invoice',user,fields=[{'COUNT':'name','as':'count'}],filters=_credit_filters(name,companies,day),order_by='')
-            result['pipeline']['unpaid']=int(rows[0].count or 0) if rows else 0
-        except frappe.PermissionError:pass
-    if _readable('Product Representative',{'name','account'},user) and _readable('Account',{'name','company','is_group'},user):
-        try:
-            reps=_list('Product Representative',user,fields=['account'],filters={'name':name},order_by='')
-            account=reps[0].account if reps else None
-            accounts=_list('Account',user,fields=['name','company'],filters={'name':account,'company':['in',list(companies)],'is_group':0},order_by='') if account else []
-            if accounts:result['account']={'name':account,'url':_link('Account',account)}
-        except frappe.PermissionError:pass
+    account = _linked_account(user, name, companies)
+    if account:
+        result['account'] = {'name': account.name, 'url': _link('Account', account.name)}
+        result['ledger'] = _recent_ledger(
+            user, account, companies.get(account.company), day, result['metrics']['balance'],
+        )
     return result
 
 

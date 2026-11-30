@@ -616,13 +616,13 @@ def upload_image(docname):
 @frappe.whitelist(methods=['GET'])
 def dashboard_receivables():
     from unicom.dashboard import receivables_summary
-    return receivables_summary(_user())
+    return receivables_summary(_user(), include_comparison=True)
 
 
 @frappe.whitelist(methods=['GET'])
 def dashboard_monthly():
     from unicom.monthly_dashboard import monthly_summary
-    return monthly_summary(_user())
+    return monthly_summary(_user(), include_comparison=True)
 
 
 def _generate_issue_summary(name, expected_revision=None):
@@ -740,3 +740,9 @@ def dashboard_representative(name):
 def representative_transactions(name,kind='Sales Invoice',start=0,bucket=None,company=None,currency=None,period=None):
     from unicom.representative_detail import transactions
     return transactions(_user(),name,kind,start,bucket,company,currency,period)
+
+
+@frappe.whitelist(methods=['GET'])
+def dashboard_metric_detail(metric):
+    from unicom.dashboard_detail import metric_detail
+    return metric_detail(_user(),metric)

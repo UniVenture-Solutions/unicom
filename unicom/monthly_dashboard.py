@@ -2,7 +2,7 @@
 from decimal import Decimal
 import frappe
 from frappe.model import get_permitted_fields
-from frappe.utils import today
+from frappe.utils import add_months, today
 
 COMPANY_FIELDS={'name','default_currency'}
 SALES_FIELDS={'company','docstatus','posting_date','is_opening','base_net_total'}
@@ -24,8 +24,8 @@ def _list(doctype,user,**kwargs):
     return frappe.get_list(doctype,user=user,ignore_permissions=False,limit_page_length=0,**kwargs)
 
 
-def monthly_summary(user):
-    day=today();start=day[:7]+'-01'
+def _monthly_summary(user, day):
+    start=day[:7]+'-01'
     result={'date':day,'start_date':start,'sales':{'available':False,'items':[]},'expenses':{'available':False,'items':[]}}
     if 'erpnext' not in frappe.get_installed_apps() or not _readable('Company',COMPANY_FIELDS,user):return result
     sales_allowed=_readable('Sales Invoice',SALES_FIELDS,user)
@@ -69,3 +69,31 @@ def monthly_summary(user):
             items.append(item)
         result['expenses']={'available':True,'items':items}
     return result
+
+
+def percent_change(current, previous):
+    if previous is None:
+        return None
+    current, previous = Decimal(str(current)), Decimal(str(previous))
+    if not previous:
+        return '0' if not current else None
+    return _amount(((current - previous) * 100 / abs(previous)).quantize(Decimal('0.1')))
+
+
+def monthly_summary(user, include_comparison=False):
+    day = today()
+    current = _monthly_summary(user, day)
+    if not include_comparison or not any(metric["items"] for metric in (current["sales"], current["expenses"])):
+        return current
+    previous = _monthly_summary(user, str(add_months(day, -1)))
+    for metric in ('sales', 'expenses'):
+        comparable = {
+            (row['company'], row['currency']): row['amount']
+            for row in previous[metric]['items'] if row['available']
+        }
+        for row in current[metric]['items']:
+            row['change_pct'] = (
+                percent_change(row['amount'], comparable.get((row['company'], row['currency'])))
+                if row['available'] else None
+            )
+    return current

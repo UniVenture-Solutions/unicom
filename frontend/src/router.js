@@ -9,6 +9,10 @@ function home(to){
 export const routes=[
   {path:'/',name:'Home',redirect:home},
   {path:'/dashboard',name:'Dashboard',component:Outlet},
+  {path:'/dashboard/sales',name:'DashboardSales',component:Outlet,meta:{dashboardMetric:'sales'}},
+  {path:'/dashboard/expenses',name:'DashboardExpenses',component:Outlet,meta:{dashboardMetric:'expenses'}},
+  {path:'/dashboard/market-credit',name:'DashboardCredit',component:Outlet,meta:{dashboardMetric:'credit'}},
+  {path:'/dashboard/overdue-invoices',name:'DashboardOverdue',component:Outlet,meta:{dashboardMetric:'overdue'}},
   {path:'/issues',name:'Issues',component:Outlet,meta:{view:'mine'}},
   {path:'/issues/overdue',name:'OverdueIssues',component:Outlet,meta:{view:'overdue'}},
   {path:'/issues/all',name:'AllIssues',component:Outlet,meta:{view:'all'}},
